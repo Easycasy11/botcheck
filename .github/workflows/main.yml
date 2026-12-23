@@ -5,9 +5,9 @@ on:
     - cron: "*/5 * * * *"
   workflow_dispatch:
 
-# Same shape as the ehalaty bot: one long-poll worker at a time, the run window
-# is 350 minutes and the next scheduled run takes over. The group name carries a
-# date suffix because a cancelled run can leave a stale concurrency entry behind.
+# Continuous worker without depending on cron: every run queues its own successor
+# before it starts polling, and the concurrency group makes that successor wait
+# until this run ends. Cron stays only as a backstop if a handover is ever missed.
 concurrency:
   group: botcheck-poll-20261224a
   cancel-in-progress: false
@@ -22,10 +22,13 @@ jobs:
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
+      - name: queue the next worker
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run main.yml --ref main
       - name: poll telegram
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_MINUTES: "350"
-          WORKFLOW_FILE: main.yml
         run: python3 bot.py
