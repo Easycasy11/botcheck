@@ -80,7 +80,15 @@ def send(chat_id, text, kb=None):
          "disable_web_page_preview": True}
     if kb:
         p["reply_markup"] = kb
-    return tg("sendMessage", **p)
+    r = tg("sendMessage", **p)
+    if r and not r.get("ok") and "parse entities" in (r.get("description") or ""):
+        # never lose a card to one bad tag: resend as plain text
+        log("html rejected (%s); resending as plain text" % r.get("description"))
+        p2 = dict(p)
+        p2.pop("parse_mode", None)
+        p2["text"] = re.sub(r"<[^>]+>", "", text)
+        r = tg("sendMessage", **p2)
+    return r
 
 
 class Store(object):
@@ -486,7 +494,7 @@ def money(v, lang):
     if v == 0:
         return "$0"
     if v < 0.000001:
-        return "<$0.000001"
+        return ("أقل من $0.000001" if lang == "ar" else "under $0.000001")
     if v < 0.01:
         return "$" + ("%.8f" % v).rstrip("0").rstrip(".")
     if v < 1:
