@@ -9,6 +9,7 @@ import base64
 import gzip
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -38,7 +39,7 @@ def log(msg):
     sys.stderr.flush()
 
 
-def http(url, data=None, headers=None, timeout=20):
+def http(url, data=None, headers=None, timeout=20, method=None):
     h = {"User-Agent": UA, "Accept": "application/json, text/html;q=0.9,*/*;q=0.8"}
     if headers:
         h.update(headers)
@@ -47,7 +48,7 @@ def http(url, data=None, headers=None, timeout=20):
         body = json.dumps(data).encode("utf-8")
         h["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=body, headers=h,
-                                 method="POST" if body is not None else "GET")
+                                 method=method or ("POST" if body is not None else "GET"))
     with urllib.request.urlopen(req, timeout=timeout) as r:
         raw = r.read()
         if r.headers.get("Content-Encoding", "") == "gzip":
@@ -55,9 +56,10 @@ def http(url, data=None, headers=None, timeout=20):
         return raw.decode("utf-8", "replace")
 
 
-def http_json(url, data=None, headers=None, timeout=20):
+def http_json(url, data=None, headers=None, timeout=20, method=None):
     try:
-        return json.loads(http(url, data=data, headers=headers, timeout=timeout))
+        return json.loads(http(url, data=data, headers=headers, timeout=timeout,
+                               method=method))
     except Exception as e:  # noqa: BLE001 - a failed lookup is "no data", never a crash
         log("lookup failed %s: %s" % (url.split("?")[0], e))
         return None
@@ -130,7 +132,7 @@ class Store(object):
         try:
             j = http_json("https://api.github.com/repos/%s/contents/%s"
                           % (self.repo, STATE_PATH), data=payload,
-                          headers=self._headers(), timeout=25)
+                          headers=self._headers(), timeout=25, method="PUT")
             if j and j.get("content"):
                 self.sha = j["content"].get("sha") or j.get("sha")
                 return True
@@ -636,7 +638,13 @@ def build_card(facts, tok, lang, full):
 # ---------------------------------------------------------------- handlers
 
 def detect_lang(text):
-    letters = [c for c in (text or "") if c.isalpha()]
+    text = URL_RE.sub(" ", text or "")
+    text = re.sub(r"(?i)\b(t\.me|telegram\.me|telegram\.dog)/\S*", " ", text)
+    if re.match(r"^\s*/", text) or re.match(r"^\s*@", text):
+        return None
+    letters = [c for c in text if c.isalpha()]
+    if len(letters) < 4:
+        return None
     if not letters:
         return None
     arabic = sum(1 for c in letters if "\u0600" <= c <= "\u06FF")
@@ -745,7 +753,11 @@ def on_message(state, msg, me):
         parts = text.split(None, 1)
         payload = parts[1].strip() if len(parts) > 1 else ""
     u, created = ensure_user(state, uid, frm, payload)
-    lang = u.get("lang") or detect_lang(text) or "ar"
+    if u.get("lang"):
+        lang = u["lang"]
+    else:
+        # a bare link or command says nothing about language: Arabic is the default
+        lang = "ar" if parse_target(text) else (detect_lang(text) or "ar")
     u["lang"] = lang
     L = STRINGS[lang]
 
