@@ -6,8 +6,9 @@ on:
   workflow_dispatch:
 
 # Continuous worker without depending on cron: every run queues its own successor
-# before it starts polling, and the concurrency group makes that successor wait
-# until this run ends. Cron stays only as a backstop if a handover is ever missed.
+# (once before it starts polling, once on the way out) and the concurrency group
+# makes that successor wait until this run ends. If a worker is cancelled, the
+# queued one starts in its place; cron stays only as a last-resort backstop.
 concurrency:
   group: botcheck-poll-20261224a
   cancel-in-progress: false
@@ -23,6 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: queue the next worker
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh workflow run main.yml --ref main
@@ -32,3 +34,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_MINUTES: "350"
         run: python3 bot.py
+      - name: hand over on the way out
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run main.yml --ref main
