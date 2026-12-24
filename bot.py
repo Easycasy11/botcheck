@@ -443,6 +443,8 @@ AR = {
     "unavailable": "غير متاح",
     "chain_ton": "TON", "chain_bsc": "BSC", "chain_eth": "Ethereum", "chain_solana": "Solana",
     "matched_name": "",
+    "save_failed": ("⚠️ الفحص اشتغل، بس مش قادر أحفظ بياناتك دلوقتي (مشكلة تخزين عندي مش عندك). "
+                    "العدّاد والدعوات ممكن ما يتسجلوش لحد ما أصلحها."),
     "name_guess": ("فيه توكن اسمه %s على TON — مجرد تشابه أسماء، مش متأكد إنه بتاع البوت، "
                    "فمش محسوب في الحكم. لو عارف عنوانه (EQ…) ابعته وأنا أفحصه بالظبط."),
 }
@@ -483,6 +485,8 @@ EN = {
     "unavailable": "n/a",
     "chain_ton": "TON", "chain_bsc": "BSC", "chain_eth": "Ethereum", "chain_solana": "Solana",
     "matched_name": "",
+    "save_failed": ("⚠️ The check ran, but I can't save your data right now (a storage problem on my "
+                    "side). Counters and invites may not be recorded until it is fixed."),
     "name_guess": ("There is a TON token called %s — a name coincidence only, not confirmed as this bot's, "
                    "so it is not part of the verdict. Send its address (EQ...) for an exact check."),
 }
@@ -758,6 +762,19 @@ def do_check(state, chat_id, u, target, lang, me):
     state["stats"]["cards"] = int(state["stats"].get("cards") or 0) + 1
 
 
+LAST_CHAT = {"chat": None, "lang": "ar"}
+SAVE_WARNED = set()
+
+
+def warn_save_failed():
+    """A failed state write must be loud: in the log, and once to the last person we talked to."""
+    chat = LAST_CHAT.get("chat")
+    if not chat or chat in SAVE_WARNED:
+        return
+    SAVE_WARNED.add(chat)
+    send(chat, STRINGS[LAST_CHAT.get("lang") or "ar"]["save_failed"])
+
+
 def on_message(state, msg, me):
     chat = msg.get("chat") or {}
     chat_id = chat.get("id")
@@ -770,6 +787,7 @@ def on_message(state, msg, me):
     if text.startswith("/start"):
         parts = text.split(None, 1)
         payload = parts[1].strip() if len(parts) > 1 else ""
+    LAST_CHAT["chat"] = chat_id
     u, created = ensure_user(state, uid, frm, payload)
     if u.get("lang"):
         lang = u["lang"]
@@ -777,6 +795,7 @@ def on_message(state, msg, me):
         # a bare link or command says nothing about language: Arabic is the default
         lang = "ar" if parse_target(text) else (detect_lang(text) or "ar")
     u["lang"] = lang
+    LAST_CHAT["lang"] = lang
     L = STRINGS[lang]
 
     if text.startswith("/start"):
@@ -835,7 +854,8 @@ def main():
                 % (now() - state.get("hb", 0)))
             return
     state["hb"] = now()
-    store.save(state)
+    if not store.save(state):
+        log("STATE SAVE FAILED at startup — state will not persist (expired STATE_TOKEN? renamed repo?)")
 
     me = state.get("me") or ""
     r = tg("getMe")
@@ -874,7 +894,9 @@ def main():
                 log("handler error: %s" % e)
         if ups or time.time() - last_save > 300:
             state["hb"] = now()
-            store.save(state)
+            if not store.save(state):
+                log("STATE SAVE FAILED — state is not persisting (expired STATE_TOKEN? renamed repo?)")
+                warn_save_failed()
             last_save = time.time()
     state["hb"] = 0
     store.save(state)
