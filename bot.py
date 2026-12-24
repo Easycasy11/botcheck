@@ -880,14 +880,18 @@ def dispatch_successor():
             http(url, data={"ref": "main"}, headers=headers, timeout=25, method="POST")
             return True
         except urllib.error.HTTPError as e:
+            # a status code means the request did not create a run: safe to retry
             try:
                 detail = e.read().decode("utf-8", "replace")[:200]
             except Exception:  # noqa: BLE001
                 detail = ""
             log("successor dispatch failed (%s): %s" % (e.code, detail))
+            time.sleep(3)
+            continue
         except Exception as e:  # noqa: BLE001
-            log("successor dispatch failed: %s" % e)
-        time.sleep(3)
+            # ambiguous (timeout / connection reset): a retry could fork the chain
+            log("successor dispatch ambiguous (%s); not retrying" % e)
+            return False
     return False
 
 
