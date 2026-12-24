@@ -27,6 +27,8 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STATE_REPO: Easycasy11/botcheck-state
+          STATE_TOKEN: ${{ secrets.STATE_TOKEN }}
           RUN_MINUTES: "350"
           WORKFLOW_FILE: main.yml
         run: python3 bot.py
