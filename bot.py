@@ -24,6 +24,7 @@ UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
 STATE_PATH = os.environ.get("STATE_PATH", "data/state.json")
 STATE_FILE = os.environ.get("STATE_FILE", "")
 RUN_MINUTES = int(os.environ.get("RUN_MINUTES", "350"))
+CLAIM_TTL = int(os.environ.get("CLAIM_TTL", str(RUN_MINUTES * 60 + 90)))
 UNLOCK_INVITES = 3
 CARD_TTL = 600
 DEX = "https://api.dexscreener.com"
@@ -837,29 +838,6 @@ def handle(state, update, me):
         tg("answerCallbackQuery", callback_query_id=cq.get("id"))
 
 
-def dispatch_next():
-    """Queue the next worker from inside the bot: only a real worker does this,
-    so a run that exits because another worker is alive cannot cause a run storm."""
-    repo = os.environ.get("GITHUB_REPOSITORY", "")
-    tok = os.environ.get("GITHUB_TOKEN", "")
-    wf = os.environ.get("WORKFLOW_FILE", "main.yml")
-    if not (repo and tok):
-        return False
-    url = "https://api.github.com/repos/%s/actions/workflows/%s/dispatches" % (repo, wf)
-    headers = {"Authorization": "Bearer %s" % tok,
-               "Accept": "application/vnd.github+json",
-               "X-GitHub-Api-Version": "2022-11-28"}
-    try:
-        http(url, data={"ref": "main"}, headers=headers, timeout=20, method="POST")
-        log("next worker queued")
-        return True
-    except urllib.error.HTTPError as e:
-        log("queue failed: HTTP %s %s" % (e.code, (e.read() or b"")[:150]))
-    except Exception as e:  # noqa: BLE001
-        log("queue failed: %s" % e)
-    return False
-
-
 def main():
     if not TG_TOKEN:
         log("no TELEGRAM_BOT_TOKEN; nothing to do")
@@ -869,13 +847,14 @@ def main():
     for k, v in new_state().items():
         state.setdefault(k, v)
 
-    if (state.get("hb") or 0) > now() - 300:
-        time.sleep(random.randint(4, 12))
-        state = store.load() or new_state()
-        if (state.get("hb") or 0) > now() - 300:
-            log("another worker is alive (heartbeat %ds old); exiting"
-                % (now() - state.get("hb", 0)))
-            return
+    # Short runs fired by cron. The claim only exists so two overlapping runs cannot
+    # both answer the same update; it expires on its own if this run dies.
+    claim = state.get("claim") or {}
+    if claim.get("until", 0) > now():
+        log("another run holds the worker slot for %ds more; exiting"
+            % (claim["until"] - now()))
+        return
+    state["claim"] = {"id": "%d-%d" % (now(), os.getpid()), "until": now() + CLAIM_TTL}
     state["hb"] = now()
     if not store.save(state):
         log("STATE SAVE FAILED at startup — state will not persist (expired STATE_TOKEN? renamed repo?)")
@@ -886,7 +865,6 @@ def main():
         me = (r.get("result") or {}).get("username") or ""
         state["me"] = me
         log("running as @%s" % me)
-        dispatch_next()
     if not state.get("cmds_set"):
         tg("setMyCommands", commands=[
             {"command": "invite", "description": "لينك الدعوة وعدد دعواتك"},
@@ -897,35 +875,39 @@ def main():
 
     deadline = time.time() + RUN_MINUTES * 60
     last_save = time.time()
-    while time.time() < deadline:
-        r = tg("getUpdates", offset=int(state.get("offset") or 0), timeout=25,
-               limit=20, allowed_updates=["message", "callback_query"])
-        if not r or not r.get("ok"):
-            desc = (r or {}).get("description", "")
-            if "Conflict" in desc:
-                log("another instance is polling (409); exiting")
-                state["hb"] = 0
-                store.save(state)
-                return
-            time.sleep(3)
-            continue
-        ups = r.get("result") or []
-        for up in ups:
-            state["offset"] = max(int(state.get("offset") or 0), int(up["update_id"]) + 1)
-            try:
-                handle(state, up, me)
-            except Exception as e:  # noqa: BLE001
-                log("handler error: %s" % e)
-        if ups or time.time() - last_save > 300:
-            state["hb"] = now()
-            if not store.save(state):
-                log("STATE SAVE FAILED — state is not persisting (expired STATE_TOKEN? renamed repo?)")
-                warn_save_failed()
-            last_save = time.time()
-    state["hb"] = 0
-    store.save(state)
-    dispatch_next()
-    log("run window finished")
+    try:
+      while time.time() < deadline:
+          r = tg("getUpdates", offset=int(state.get("offset") or 0), timeout=25,
+                 limit=20, allowed_updates=["message", "callback_query"])
+          if not r or not r.get("ok"):
+              desc = (r or {}).get("description", "")
+              if "Conflict" in desc:
+                  log("another instance is polling (409); exiting")
+                  state["claim"] = {"id": state["claim"]["id"], "until": 0}
+                  state["hb"] = 0
+                  store.save(state)
+                  return
+              time.sleep(3)
+              continue
+          ups = r.get("result") or []
+          for up in ups:
+              state["offset"] = max(int(state.get("offset") or 0), int(up["update_id"]) + 1)
+              try:
+                  handle(state, up, me)
+              except Exception as e:  # noqa: BLE001
+                  log("handler error: %s" % e)
+          if ups or time.time() - last_save > 60:
+              state["hb"] = now()
+              state["claim"] = {"id": state["claim"]["id"], "until": now() + CLAIM_TTL}
+              if not store.save(state):
+                  log("STATE SAVE FAILED — state is not persisting (expired STATE_TOKEN? renamed repo?)")
+                  warn_save_failed()
+              last_save = time.time()
+    finally:
+      state["claim"] = {"id": state.get("claim", {}).get("id", ""), "until": 0}
+      state["hb"] = 0
+      store.save(state)
+      log("run window finished")
 
 
 if __name__ == "__main__":

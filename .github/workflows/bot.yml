@@ -1,0 +1,31 @@
+name: bot
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+# Each cron fire starts a short worker: it polls for a few minutes, then exits.
+# No concurrency group, no successor dispatch, no handover: the next fire is the next
+# worker. The getUpdates offset lives in the private state repo, so a run never
+# reprocesses a message, and a short worker claim stops two overlapping runs from
+# answering the same update.
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: poll telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STATE_REPO: Easycasy11/botcheck-state
+          STATE_TOKEN: ${{ secrets.STATE_TOKEN }}
+          RUN_MINUTES: "3"
+          CLAIM_TTL: "270"
+        run: python3 bot.py
