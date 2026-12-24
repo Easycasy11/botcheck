@@ -837,6 +837,29 @@ def handle(state, update, me):
         tg("answerCallbackQuery", callback_query_id=cq.get("id"))
 
 
+def dispatch_next():
+    """Queue the next worker from inside the bot: only a real worker does this,
+    so a run that exits because another worker is alive cannot cause a run storm."""
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    tok = os.environ.get("GITHUB_TOKEN", "")
+    wf = os.environ.get("WORKFLOW_FILE", "main.yml")
+    if not (repo and tok):
+        return False
+    url = "https://api.github.com/repos/%s/actions/workflows/%s/dispatches" % (repo, wf)
+    headers = {"Authorization": "Bearer %s" % tok,
+               "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    try:
+        http(url, data={"ref": "main"}, headers=headers, timeout=20, method="POST")
+        log("next worker queued")
+        return True
+    except urllib.error.HTTPError as e:
+        log("queue failed: HTTP %s %s" % (e.code, (e.read() or b"")[:150]))
+    except Exception as e:  # noqa: BLE001
+        log("queue failed: %s" % e)
+    return False
+
+
 def main():
     if not TG_TOKEN:
         log("no TELEGRAM_BOT_TOKEN; nothing to do")
@@ -863,6 +886,7 @@ def main():
         me = (r.get("result") or {}).get("username") or ""
         state["me"] = me
         log("running as @%s" % me)
+        dispatch_next()
     if not state.get("cmds_set"):
         tg("setMyCommands", commands=[
             {"command": "invite", "description": "لينك الدعوة وعدد دعواتك"},
@@ -900,6 +924,7 @@ def main():
             last_save = time.time()
     state["hb"] = 0
     store.save(state)
+    dispatch_next()
     log("run window finished")
 
 

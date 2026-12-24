@@ -5,10 +5,10 @@ on:
     - cron: "*/5 * * * *"
   workflow_dispatch:
 
-# Continuous worker without depending on cron: every run queues its own successor
-# (once before it starts polling, once on the way out) and the concurrency group
-# makes that successor wait until this run ends. If a worker is cancelled, the
-# queued one starts in its place; cron stays only as a last-resort backstop.
+# Continuous worker without depending on cron: the bot itself queues its successor
+# (right after it becomes the active worker, and again on the way out), so a run that
+# bows out because another worker is alive never spawns more runs. The concurrency
+# group makes the successor wait until this run ends; cron is only a last-resort backstop.
 concurrency:
   group: botcheck-poll-20261224a
   cancel-in-progress: false
@@ -23,22 +23,10 @@ jobs:
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
-      - name: queue the next worker
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh workflow run main.yml --ref main
       - name: poll telegram
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          STATE_REPO: Easycasy11/botcheck-state
-          STATE_TOKEN: ${{ secrets.STATE_TOKEN }}
           RUN_MINUTES: "350"
+          WORKFLOW_FILE: main.yml
         run: python3 bot.py
-      - name: hand over on the way out
-        if: always()
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh workflow run main.yml --ref main
