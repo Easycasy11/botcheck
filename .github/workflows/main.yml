@@ -5,14 +5,11 @@ on:
     - cron: "*/5 * * * *"
   workflow_dispatch:
 
-# Continuous worker without depending on cron: the bot itself queues its successor
-# (right after it becomes the active worker, and again on the way out), so a run that
-# bows out because another worker is alive never spawns more runs. The concurrency
-# group makes the successor wait until this run ends; cron is only a last-resort backstop.
-concurrency:
-  group: botcheck-poll-20261224a
-  cancel-in-progress: false
-
+# Each cron fire starts a short worker: it polls for a few minutes, then exits.
+# No concurrency group, no successor dispatch, no handover: the next fire is the next
+# worker. The getUpdates offset lives in the private state repo, so a run never
+# reprocesses a message, and a short worker claim stops two overlapping runs from
+# answering the same update.
 permissions:
   contents: write
   actions: write
@@ -20,7 +17,7 @@ permissions:
 jobs:
   poll:
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: poll telegram
@@ -29,6 +26,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           STATE_REPO: Easycasy11/botcheck-state
           STATE_TOKEN: ${{ secrets.STATE_TOKEN }}
-          RUN_MINUTES: "350"
-          WORKFLOW_FILE: main.yml
+          RUN_MINUTES: "3"
+          CLAIM_TTL: "270"
         run: python3 bot.py
