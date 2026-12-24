@@ -28,6 +28,6 @@ jobs:
           STATE_TOKEN: ${{ secrets.STATE_TOKEN }}
           WORKFLOW_FILE: main.yml
           POLL_SECONDS: "180"
-          CLAIM_TTL: "90"
+          CLAIM_TTL: "240"
           WAIT_MAX: "420"
         run: python3 bot.py
