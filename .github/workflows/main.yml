@@ -5,11 +5,11 @@ on:
     - cron: "*/5 * * * *"
   workflow_dispatch:
 
-# Each cron fire starts a short worker: it polls for a few minutes, then exits.
-# No concurrency group, no successor dispatch, no handover: the next fire is the next
-# worker. The getUpdates offset lives in the private state repo, so a run never
-# reprocesses a message, and a short worker claim stops two overlapping runs from
-# answering the same update.
+# Chained short workers. A run waits for the live claim to clear, takes the slot,
+# queues exactly one successor, polls for 3 minutes, releases the claim and exits.
+# A run that cannot take the slot queues nothing, so the chain cannot fork.
+# The getUpdates offset lives in the private state repo, so a run never reprocesses
+# a message. Cron stays as the last-resort backstop if the chain ever breaks.
 permissions:
   contents: write
   actions: write
@@ -26,6 +26,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           STATE_REPO: Easycasy11/botcheck-state
           STATE_TOKEN: ${{ secrets.STATE_TOKEN }}
-          RUN_MINUTES: "3"
-          CLAIM_TTL: "270"
+          WORKFLOW_FILE: main.yml
+          POLL_SECONDS: "180"
+          CLAIM_TTL: "90"
+          WAIT_MAX: "420"
         run: python3 bot.py
