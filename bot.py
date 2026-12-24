@@ -131,6 +131,29 @@ class Store(object):
         except Exception:  # noqa: BLE001
             return {}
 
+    def save_cas(self, state):
+        """Write only if the file is unchanged since our last load.
+
+        Used to take the worker claim: if another run wrote first, this returns False
+        and the caller must exit without dispatching, so the chain cannot fork.
+        """
+        if STATE_FILE:
+            return self.save(state)
+        if not (self.repo and self.token):
+            return False
+        payload = {"message": "state", "branch": "main",
+                   "content": base64.b64encode(
+                       json.dumps(state, ensure_ascii=False).encode("utf-8")).decode("ascii")}
+        if self.sha:
+            payload["sha"] = self.sha
+        j = http_json("https://api.github.com/repos/%s/contents/%s"
+                      % (self.repo, self.path), data=payload,
+                      headers=self._headers(), timeout=25, method="PUT")
+        if j and j.get("content"):
+            self.sha = j["content"].get("sha") or j.get("sha")
+            return True
+        return False
+
     def save(self, state, retry=True):
         if STATE_FILE:
             tmp = STATE_FILE + ".tmp"
@@ -881,27 +904,26 @@ def main():
     # queues exactly one successor, polls for POLL_SECONDS, then releases and exits.
     # A run that cannot take the slot queues nothing, so the chain cannot fork.
     waited = 0
+    my_id = "%d-%d" % (now(), os.getpid())
     while True:
+        fresh = store.load()
+        if fresh:
+            state = fresh
         claim = state.get("claim") or {}
         if claim.get("until", 0) <= now():
-            break
+            claimed_at = now()
+            state["claim"] = {"id": my_id, "until": claimed_at + CLAIM_TTL}
+            state["hb"] = claimed_at
+            if store.save_cas(state):
+                break
+            log("claim race lost to another run; exiting without dispatching")
+            return
         if waited >= WAIT_MAX:
             log("claim held by %s until %s; waited %ds, exiting without dispatching"
                 % (claim.get("id"), claim.get("until"), waited))
             return
         time.sleep(10)
         waited += 10
-        fresh = store.load()
-        if fresh:
-            state = fresh
-
-    my_id = "%d-%d" % (now(), os.getpid())
-    claimed_at = now()
-    state["claim"] = {"id": my_id, "until": claimed_at + CLAIM_TTL}
-    state["hb"] = claimed_at
-    if not store.save(state):
-        log("STATE SAVE FAILED at startup — state will not persist (expired STATE_TOKEN? renamed repo?)")
-        warn_save_failed()
     log("claim acquired id=%s ttl=%ds waited=%ds" % (my_id, CLAIM_TTL, waited))
     dispatch_successor()
     log("successor dispatched; poll window %ds" % POLL_SECONDS)
