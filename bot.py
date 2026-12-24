@@ -92,11 +92,16 @@ def send(chat_id, text, kb=None):
 
 
 class Store(object):
-    """State in the repo (GitHub contents API) or a local file for tests."""
+    """State in a PRIVATE repo (GitHub contents API) or a local file for tests.
+
+    Never the public bot repo: data/state.json there would expose every user.
+    """
 
     def __init__(self):
-        self.repo = os.environ.get("GITHUB_REPOSITORY", "")
-        self.token = os.environ.get("GITHUB_TOKEN", "")
+        self.repo = os.environ.get("STATE_REPO", "") or os.environ.get("GITHUB_REPOSITORY", "")
+        self.token = os.environ.get("STATE_TOKEN", "") or os.environ.get("GITHUB_TOKEN", "")
+        self.path = os.environ.get("STATE_REPO_PATH", "state.json") if os.environ.get("STATE_REPO") \
+            else os.environ.get("STATE_PATH", "data/state.json")
         self.sha = None
 
     def _headers(self):
@@ -114,7 +119,7 @@ class Store(object):
         if not (self.repo and self.token):
             return {}
         j = http_json("https://api.github.com/repos/%s/contents/%s"
-                      % (self.repo, STATE_PATH), headers=self._headers())
+                      % (self.repo, self.path), headers=self._headers())
         if not j or "content" not in j:
             return {}
         self.sha = j.get("sha")
@@ -139,7 +144,7 @@ class Store(object):
             payload["sha"] = self.sha
         try:
             j = http_json("https://api.github.com/repos/%s/contents/%s"
-                          % (self.repo, STATE_PATH), data=payload,
+                          % (self.repo, self.path), data=payload,
                           headers=self._headers(), timeout=25, method="PUT")
             if j and j.get("content"):
                 self.sha = j["content"].get("sha") or j.get("sha")
@@ -148,7 +153,7 @@ class Store(object):
             log("state save failed: %s" % e)
         if retry:
             j = http_json("https://api.github.com/repos/%s/contents/%s"
-                          % (self.repo, STATE_PATH), headers=self._headers())
+                          % (self.repo, self.path), headers=self._headers())
             if j and j.get("sha"):
                 self.sha = j["sha"]
                 return self.save(state, retry=False)
@@ -437,7 +442,9 @@ AR = {
     "busy": "بفحص… ثانية واحدة.",
     "unavailable": "غير متاح",
     "chain_ton": "TON", "chain_bsc": "BSC", "chain_eth": "Ethereum", "chain_solana": "Solana",
-    "matched_name": "المطابقة بالاسم — احتمال، مش مؤكد إنه نفس المشروع",
+    "matched_name": "",
+    "name_guess": ("فيه توكن اسمه %s على TON — مجرد تشابه أسماء، مش متأكد إنه بتاع البوت، "
+                   "فمش محسوب في الحكم. لو عارف عنوانه (EQ…) ابعته وأنا أفحصه بالظبط."),
 }
 
 EN = {
@@ -475,7 +482,9 @@ EN = {
     "busy": "Checking… one second.",
     "unavailable": "n/a",
     "chain_ton": "TON", "chain_bsc": "BSC", "chain_eth": "Ethereum", "chain_solana": "Solana",
-    "matched_name": "Matched by name — a guess, not confirmed",
+    "matched_name": "",
+    "name_guess": ("There is a TON token called %s — a name coincidence only, not confirmed as this bot's, "
+                   "so it is not part of the verdict. Send its address (EQ...) for an exact check."),
 }
 STRINGS = {"ar": AR, "en": EN}
 
@@ -611,7 +620,10 @@ def build_card(facts, tok, lang, full):
             out.append("• " + esc(l))
         if len(links) > 6:
             out.append(L["more_links"] % (len(links) - 6))
-    if tok.get("found"):
+    if tok.get("found") and tok.get("matched_by") == "name":
+        # a name guess is not evidence: never shown as token data, never in the verdict
+        out.append("\n❓ " + L["name_guess"] % esc(tok.get("symbol") or "?"))
+    elif tok.get("found"):
         sym = tok.get("symbol") or "?"
         chain = L.get("chain_" + (tok.get("chain") or "").lower(), (tok.get("chain") or "").upper())
         out.append("\n💎 %s: <b>%s</b> (%s)" % (L["token"], esc(sym), esc(chain)))
@@ -619,8 +631,6 @@ def build_card(facts, tok, lang, full):
         out.append("%s: %s" % (L["liq"], money(tok.get("liquidity"), lang)))
         if tok.get("holders") is not None:
             out.append("%s: %s" % (L["holders"], count(tok.get("holders"), lang)))
-        if tok.get("matched_by") == "name":
-            out.append("ℹ️ " + L["matched_name"])
         if full:
             out.append("%s: %s" % (L["mcap"], money(tok.get("mcap") or tok.get("fdv"), lang)))
             out.append("%s: %s" % (L["vol24"], money(tok.get("vol24"), lang)))
@@ -808,29 +818,6 @@ def handle(state, update, me):
         tg("answerCallbackQuery", callback_query_id=cq.get("id"))
 
 
-def dispatch_next():
-    """Start the next worker through the Actions API so the bot never depends on cron."""
-    repo = os.environ.get("GITHUB_REPOSITORY", "")
-    tok = os.environ.get("GITHUB_TOKEN", "")
-    wf = os.environ.get("WORKFLOW_FILE", "main.yml")
-    if not (repo and tok):
-        return False
-    url = ("https://api.github.com/repos/%s/actions/workflows/%s/dispatches"
-           % (repo, wf))
-    headers = {"Authorization": "Bearer %s" % tok,
-               "Accept": "application/vnd.github+json",
-               "X-GitHub-Api-Version": "2022-11-28"}
-    try:
-        http(url, data={"ref": "main"}, headers=headers, timeout=20, method="POST")
-        log("next worker dispatched")
-        return True
-    except urllib.error.HTTPError as e:
-        log("dispatch failed: HTTP %s %s" % (e.code, (e.read() or b"")[:200]))
-    except Exception as e:  # noqa: BLE001
-        log("dispatch failed: %s" % e)
-    return False
-
-
 def main():
     if not TG_TOKEN:
         log("no TELEGRAM_BOT_TOKEN; nothing to do")
@@ -840,15 +827,13 @@ def main():
     for k, v in new_state().items():
         state.setdefault(k, v)
 
-    waited = 0
-    while (state.get("hb") or 0) > now() - 300:
-        if waited >= 180:
-            log("another worker is alive (heartbeat %ds old); exiting, it will hand over"
+    if (state.get("hb") or 0) > now() - 300:
+        time.sleep(random.randint(4, 12))
+        state = store.load() or new_state()
+        if (state.get("hb") or 0) > now() - 300:
+            log("another worker is alive (heartbeat %ds old); exiting"
                 % (now() - state.get("hb", 0)))
             return
-        time.sleep(30)
-        waited += 30
-        state = store.load() or new_state()
     state["hb"] = now()
     store.save(state)
 
@@ -858,7 +843,6 @@ def main():
         me = (r.get("result") or {}).get("username") or ""
         state["me"] = me
         log("running as @%s" % me)
-        dispatch_next()
     if not state.get("cmds_set"):
         tg("setMyCommands", commands=[
             {"command": "invite", "description": "لينك الدعوة وعدد دعواتك"},
@@ -894,7 +878,6 @@ def main():
             last_save = time.time()
     state["hb"] = 0
     store.save(state)
-    dispatch_next()
     log("run window finished")
 
 
